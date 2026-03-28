@@ -1,57 +1,48 @@
 #!/usr/bin/env python3
-"""HTTP Router — trie-based URL routing with path params and middleware."""
+"""HTTP router with path params, middleware, groups — zero-dep."""
 import re
 
-class RouteNode:
-    def __init__(self):
-        self.children = {}; self.handler = None; self.param_name = None; self.middleware = []
-
 class Router:
-    def __init__(self): self.root = RouteNode(); self.global_middleware = []
-    def use(self, mw): self.global_middleware.append(mw)
-    def add(self, method, path, handler, middleware=None):
-        key = f"{method.upper()}:"
-        parts = path.strip('/').split('/')
-        node = self.root
-        for part in [key] + parts:
-            if part.startswith(':'):
-                if '*' not in node.children: node.children['*'] = RouteNode()
-                node = node.children['*']; node.param_name = part[1:]
-            else:
-                if part not in node.children: node.children[part] = RouteNode()
-                node = node.children[part]
-        node.handler = handler; node.middleware = middleware or []
-    def get(self, path, handler, **kw): self.add('GET', path, handler, **kw)
-    def post(self, path, handler, **kw): self.add('POST', path, handler, **kw)
+    def __init__(self):
+        self.routes=[]; self.middleware=[]; self.groups=[]
+    def add(self, method, path, handler):
+        pattern=re.sub(r":(\w+)",r"(?P<\1>[^/]+)",path)
+        self.routes.append({"method":method,"pattern":f"^{pattern}$","handler":handler,"path":path})
+    def get(self, path, handler): self.add("GET",path,handler)
+    def post(self, path, handler): self.add("POST",path,handler)
+    def put(self, path, handler): self.add("PUT",path,handler)
+    def delete(self, path, handler): self.add("DELETE",path,handler)
+    def use(self, mw): self.middleware.append(mw)
+    def group(self, prefix):
+        g=Router(); g._prefix=prefix; self.groups.append(g); return g
     def match(self, method, path):
-        parts = path.strip('/').split('/'); params = {}
-        node = self.root; key = f"{method.upper()}:"
-        if key not in node.children: return None, {}
-        node = node.children[key]
-        for part in parts:
-            if part in node.children: node = node.children[part]
-            elif '*' in node.children:
-                node = node.children['*']; params[node.param_name] = part
-            else: return None, {}
-        if node.handler:
-            chain = self.global_middleware + node.middleware + [node.handler]
-            return chain, params
-        return None, {}
+        for g in self.groups:
+            if path.startswith(g._prefix):
+                result=g.match(method,path[len(g._prefix):] or "/")
+                if result: return result
+        for route in self.routes:
+            if route["method"]==method:
+                m=re.match(route["pattern"],path)
+                if m: return {"handler":route["handler"],"params":m.groupdict(),"path":route["path"]}
+        return None
     def dispatch(self, method, path):
-        chain, params = self.match(method, path)
-        if not chain: return {"status": 404, "body": "Not Found"}
-        ctx = {"method": method, "path": path, "params": params}
-        for fn in chain:
-            result = fn(ctx)
-            if result: return result
-        return {"status": 200}
+        result=self.match(method,path)
+        if not result: return {"status":404,"body":"Not Found"}
+        ctx={"method":method,"path":path,"params":result["params"]}
+        for mw in self.middleware: ctx=mw(ctx)
+        return result["handler"](ctx)
 
-if __name__ == "__main__":
-    r = Router()
-    r.use(lambda ctx: None)  # logging middleware
-    r.get("/users", lambda ctx: {"status": 200, "body": "user list"})
-    r.get("/users/:id", lambda ctx: {"status": 200, "body": f"user {ctx['params']['id']}"})
-    r.post("/users", lambda ctx: {"status": 201, "body": "created"})
-    r.get("/users/:id/posts/:post_id", lambda ctx: {"status": 200, "body": f"post {ctx['params']}"})
-    for m, p in [("GET","/users"), ("GET","/users/42"), ("POST","/users"), ("GET","/users/1/posts/99"), ("GET","/missing")]:
-        print(f"  {m} {p} → {r.dispatch(m, p)}")
+if __name__=="__main__":
+    r=Router()
+    r.use(lambda ctx:{**ctx,"user":"authenticated"})
+    r.get("/",lambda ctx:{"status":200,"body":"Home"})
+    r.get("/users/:id",lambda ctx:{"status":200,"body":f"User {ctx['params']['id']}"})
+    r.post("/users",lambda ctx:{"status":201,"body":"Created"})
+    api=r.group("/api")
+    api.get("/health",lambda ctx:{"status":200,"body":"OK"})
+    api.get("/items/:id",lambda ctx:{"status":200,"body":f"Item {ctx['params']['id']}"})
+    tests=[("GET","/"),("GET","/users/42"),("POST","/users"),("GET","/api/health"),
+           ("GET","/api/items/7"),("GET","/missing")]
+    for method,path in tests:
+        result=r.dispatch(method,path)
+        print(f"  {method} {path} -> {result}")
