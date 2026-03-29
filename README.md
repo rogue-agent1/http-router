@@ -1,9 +1,11 @@
 # http-router
 
-Zero-dependency Python implementation.
+HTTP request router with path params and middleware.
 
 ## Usage
 
 ```bash
-python3 http_router.py
+python3 http_router.py test
 ```
+
+Zero dependencies. Python 3.8+.
